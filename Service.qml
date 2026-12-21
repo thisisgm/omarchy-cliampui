@@ -317,9 +317,21 @@ Item {
     }
   }
 
+  // Quickshell logs a warning for every failed connect, so a flat 700 ms retry wrote
+  // ~120k journal lines a day while cliamp was not running. Back off to a minute, and
+  // drop back to fast whenever cliamp is likely on its way back (see reconnectSoon).
+  readonly property int reconnectFastMs: 700
+  readonly property int reconnectSlowestMs: 60000
+  property int reconnectDelayMs: reconnectFastMs
+
+  function reconnectSoon() {
+    reconnectDelayMs = reconnectFastMs
+    if (!ipcConnected) reconnectTimer.restart()
+  }
+
   Timer {
     id: reconnectTimer
-    interval: 700
+    interval: root.reconnectDelayMs
     repeat: true
     // No assignment to running anywhere: the binding is the only thing that can stop
     // this, so a later disconnect can always start it again.
@@ -328,12 +340,17 @@ Item {
       if (root.ipcConnected) return
       ipcLoader.active = false
       ipcLoader.active = true
+      root.reconnectDelayMs = Math.min(root.reconnectSlowestMs, root.reconnectDelayMs * 2)
     }
     onRunningChanged: {
       if (running) goneTimer.restart()
-      else goneTimer.stop()
+      else { goneTimer.stop(); root.reconnectDelayMs = root.reconnectFastMs }
     }
   }
+
+  // cliamp's MPRIS name appearing means it just started, so stop waiting out the
+  // backoff. Not relied on alone: the name can fail to register ("already taken").
+  onPlayerChanged: if (player !== null) reconnectSoon()
 
   // The socket drops briefly whenever the daemon restarts. Blanking the artwork and
   // title for that window is worse than briefly showing the last known track, so the
@@ -408,6 +425,7 @@ Item {
 
   onPanelOpenChanged: {
     if (!panelOpen) return
+    reconnectSoon()
     syncPosition()
     readSinkRate()
     readOutputLatency()
@@ -845,7 +863,7 @@ Item {
     // Re-check on exit as well: a track change during the relaunch is swallowed by
     // the running guard, and the stream node can settle before or after this exit,
     // so both this and onStreamRateChanged re-evaluate and the guards dedupe them.
-    onExited: { settleTimer.restart(); root.considerNativeRate() }
+    onExited: { root.reconnectSoon(); settleTimer.restart(); root.considerNativeRate() }
   }
 
   // No socket handover any more. cliamp allows one instance per user, so this is only
@@ -854,6 +872,7 @@ Item {
   function openPlayer() {
     if (running) return
     Quickshell.execDetached(["uwsm-app", "--", "foot", "--title=cliamp", cliampPath])
+    reconnectSoon()
   }
 
   Process {
