@@ -19,11 +19,18 @@ rate="$(printf '%s' "${1:-}" | tr -cd '0-9')"
 
 systemctl --user is-active --quiet "$unit" || exit 0
 
+# cliamp 3 nests the state under player and names the loaded list in queue.source:
+# a bare name for a local playlist, provider:playlist or provider:album:id otherwise.
+# cliamp 1 and 2 kept both at the top level.
 field() {
   cliamp status --json 2>/dev/null | python3 -c "
 import json,sys
 try:
-    print(json.load(sys.stdin).get(sys.argv[1]) or '')
+    d = json.load(sys.stdin)
+    if sys.argv[1] == 'state':
+        print((d.get('player') or {}).get('state') or d.get('state') or '')
+    else:
+        print((d.get('queue') or {}).get('source') or d.get('playlist') or '')
 except Exception:
     print('')
 " "$1" 2>/dev/null
@@ -31,6 +38,11 @@ except Exception:
 
 playlist="$(field playlist)"
 state="$(field state)"
+load_args=("$playlist")
+case $playlist in
+  *:album:*) load_args=(--provider "${playlist%%:*}" --album "${playlist#*:album:}") ;;
+  *:*) load_args=(--provider "${playlist%%:*}" "${playlist#*:}") ;;
+esac
 
 state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/cliampui"
 mkdir -p "$state_dir"
@@ -45,7 +57,7 @@ for _ in 1 2 3 4 5 6 7 8; do
 done
 
 if [[ -n $playlist ]]; then
-  cliamp load "$playlist" >/dev/null 2>&1
+  cliamp load "${load_args[@]}" >/dev/null 2>&1
   sleep 1
 fi
 

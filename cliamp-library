@@ -313,16 +313,29 @@ TRACK_CACHE = os.path.expanduser("~/.local/state/omarchy/cliampui/tracks.json")
 ROW_INDEX = os.path.expanduser("~/.local/state/omarchy/cliampui/rows.json")
 
 
+# cliamp 3 answers a call in place and exits 1 on an error; cliamp 2 needed --wait and
+# wrapped the result in a job. PROTOCOL is set by has_v2() before any call is made.
+PROTOCOL = 3
+
+
 def remote(operation, **params):
-    """One v2 operation, waited for. Returns the job result, or None on any failure."""
+    """One provider operation, waited for. Returns the result, or None on any failure."""
+    argv = ["cliamp", "remote", "call", "--params-stdin", operation]
+    if PROTOCOL == 2:
+        argv.insert(3, "--wait")
     try:
         out = subprocess.run(
-            ["cliamp", "remote", "call", "--wait", "--params-stdin", operation],
-            input=json.dumps(params), capture_output=True, text=True, timeout=30,
+            argv, input=json.dumps(params), capture_output=True, text=True, timeout=30,
         )
+        if out.returncode != 0:
+            return None
         data = json.loads(out.stdout)
     except Exception:
         return None
+    if not isinstance(data, dict):
+        return None
+    if PROTOCOL != 2:
+        return data
     job = data.get("job") or data
     if job.get("state") not in (None, "succeeded"):
         return None
@@ -333,19 +346,33 @@ def remote(operation, **params):
 
 
 def has_v2():
+    """True when the running cliamp browses providers itself: 2.x (operations under
+    "result") or 3.x (methods under "methods", loading moved to queue.load)."""
+    global PROTOCOL
     try:
         out = subprocess.run(
             ["cliamp", "remote", "capabilities"], capture_output=True, text=True, timeout=10
         )
-        names = {op.get("name") for op in json.loads(out.stdout).get("result") or []}
+        caps = json.loads(out.stdout)
     except Exception:
         return False
+    if isinstance(caps.get("methods"), list):
+        PROTOCOL = 3
+        names = {m.get("name") for m in caps["methods"]}
+        return {"provider.list", "provider.playlists", "queue.load"} <= names
+    PROTOCOL = 2
+    names = {op.get("name") for op in caps.get("result") or []}
     return {"provider.list", "provider.playlists", "provider.load"} <= names
 
 
 def providers():
     result = remote("provider.list") or {}
-    return result.get("providers") or []
+    provs = result.get("providers") or result.get("items") or []
+    # 3.x renamed the capability flags; the 2.x names are what the rest of this reads.
+    for p in provs:
+        p.setdefault("browse_albums", p.get("albums") is True)
+        p.setdefault("searchable", p.get("search") is True)
+    return provs
 
 
 def parallel(fn, items):
@@ -366,7 +393,7 @@ def paged(operation, field, provider):
     out, seen = [], set()
     while len(out) < BROWSE_LIMIT:
         result = remote(operation, provider=provider, offset=len(out), limit=PAGE_SIZE) or {}
-        page = result.get(field) or []
+        page = result.get(field) or result.get("items") or []
         if not page:
             break
         # A provider that ignores offset would hand back the same page for ever.
@@ -443,14 +470,14 @@ def search_rows_for(p, query):
     limit = RADIO_LIMIT if p["key"] == "radio" else SEARCH_LIMIT
     result = remote("provider.search", provider=p["key"], query=query, limit=limit) or {}
     rows, tracks = [], {}
-    for t in (result.get("tracks") or [])[:limit]:
+    for t in (result.get("tracks") or result.get("items") or [])[:limit]:
         meta = t.get("provider_meta") or {}
         base = {
             "provider": p["key"],
             "providerName": p.get("name") or p["key"],
             "artist": t.get("artist") or "",
             "album": t.get("album") or "",
-            "duration": t.get("duration_secs") or 0,
+            "duration": t.get("duration_secs") or t.get("duration") or 0,
         }
         # Tidal answers album matches as pseudo tracks pointing at tidal://album/<id>.
         if meta.get("kind") == "album" and meta.get("albumID"):
@@ -574,14 +601,20 @@ def load_track(key):
 
 def play_row(provider, kind, row_id, track=None):
     if kind == "playlist":
+        if PROTOCOL == 3:
+            return 0 if remote("queue.load", provider=provider, playlist=row_id) else 1
         return 0 if remote("provider.load", provider=provider, playlist=row_id) else 1
     if kind == "album":
+        if PROTOCOL == 3:
+            return 0 if remote("queue.load", provider=provider, album=row_id) else 1
         return 0 if remote("provider.load_album", provider=provider, album=row_id) else 1
     track = track or load_track(row_id)
     if not track:
         return 1
     # A song replaces the queue, as it does on the Subsonic path.
     remote("queue.clear")
+    if PROTOCOL == 3:
+        return 0 if remote("queue.add", tracks=[track], play=True) else 1
     return 0 if remote("track.play", track=track) else 1
 
 

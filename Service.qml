@@ -229,7 +229,9 @@ Item {
   // v1 payloads; on a v2 daemon they are translated on the way out.
   function send(payload) {
     if (!ipcConnected) return false
-    var line = ipcVersion === 2 ? Model.v2Request(payload) : String(payload)
+    var line = ipcVersion === 3 ? Model.v3Request(payload)
+      : ipcVersion === 2 ? Model.v2Request(payload)
+      : String(payload)
     if (line.length === 0) return false
     ipcLoader.item.write(line + "\n")
     ipcLoader.item.flush()
@@ -359,12 +361,15 @@ Item {
         onRead: function (line) {
           var raw = String(line || "")
           var kind = ""
-          var v2 = Model.fromV2(raw)
+          var v3 = Model.fromV3(raw)
+          var v2 = v3 !== null ? v3 : Model.fromV2(raw)
           if (v2 !== null) {
             if (v2.kind === "upgrade") {
               // A v1 command refused for its version. Whatever was asked is asked again
-              // in v2 by the next poll; status is asked for now so the panel fills at once.
-              if (root.ipcVersion !== 2) { root.ipcVersion = 2; root.refreshStatus() }
+              // in the daemon's version by the next poll; status is asked for now so the
+              // panel fills at once.
+              var wanted = v3 !== null ? 3 : 2
+              if (root.ipcVersion !== wanted) { root.ipcVersion = wanted; root.refreshStatus() }
               return
             }
             if (v2.kind === "pending") {

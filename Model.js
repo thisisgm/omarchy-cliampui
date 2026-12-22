@@ -370,6 +370,114 @@ function fromV2(raw) {
   return { kind: "ack", text: JSON.stringify({ ok: true }), jobId: "" }
 }
 
+// ---- cliamp 3.x socket protocol ----
+//
+// cliamp 3 drops jobs from the socket: every method, long ones included, answers in
+// place. Measured on 3.0.2:
+//   {"version":3,"id":"state.get","method":"state.get"}
+//       -> {"version":3,"id":"state.get","ok":true,"result":{"player":{..},"track":{..},..}}
+//   {"version":3,"id":"player.next","method":"player.next"}
+//       -> {"version":3,"id":"player.next","ok":true,"result":{"state":{..}}}
+//   errors -> {"version":3,"id":..,"ok":false,"error":{"code":"conflict","message":".."}}
+// Replies carry no method, so the method itself is sent as the id and routes the reply.
+
+var V3_METHODS = {
+  status: "state.get",
+  toggle: "player.toggle",
+  next: "player.next",
+  prev: "player.prev",
+  seek: "player.seek",
+  lyrics: "lyrics.get",
+  load: "queue.load"
+}
+
+// A v1 payload, the strings the panel already sends, as the v3 request for it.
+function v3Request(payload) {
+  var data = null
+  try {
+    data = JSON.parse(String(payload || ""))
+  } catch (e) {
+    return ""
+  }
+  if (!data || typeof data.cmd !== "string") return ""
+  var method = V3_METHODS[data.cmd]
+  if (!method) return ""
+  var request = { version: 3, id: method, method: method }
+  if (data.cmd === "seek") request.params = { delta: numberOr(data.value, 0) }
+  else if (data.cmd === "load") request.params = { playlist: String(data.playlist || "") }
+  return JSON.stringify(request)
+}
+
+function capitalized(value) {
+  var text = String(value || "")
+  return text.length === 0 ? "" : text.charAt(0).toUpperCase() + text.slice(1)
+}
+
+// The v3 state, nested by player, queue and settings, in the flat v1 status shape.
+function v3StatusText(state) {
+  var player = state.player || {}
+  var queue = state.queue || {}
+  var settings = state.settings || {}
+  var eq = settings.eq || {}
+  var status = {
+    ok: true,
+    state: String(player.state || "stopped"),
+    position: numberOr(player.position, 0),
+    duration: numberOr(player.duration, 0),
+    volume: numberOr(settings.volume, 0),
+    total: numberOr(queue.length, 0),
+    index: numberOr(queue.index, -1),
+    shuffle: queue.shuffle === true,
+    // v3 says off, all, one; the panel compares against Off and One.
+    repeat: capitalized(queue.repeat) || "Off",
+    visualizer: String(settings.visualizer || ""),
+    eq_bands: eq.bands || []
+  }
+  var track = state.track
+  if (track && typeof track === "object") {
+    status.track = {
+      title: track.title,
+      path: track.path,
+      artist: track.artist,
+      album: track.album,
+      stream: track.stream === true,
+      duration_secs: track.duration
+    }
+  }
+  return JSON.stringify(status)
+}
+
+// A v3 reply as { kind, text, jobId }, in the shape fromV2 returns, so the router reads
+// both alike. null means the line is not v3 at all.
+function fromV3(raw) {
+  var data = null
+  try {
+    data = JSON.parse(String(raw || "").trim())
+  } catch (e) {
+    return null
+  }
+  if (!data || typeof data !== "object" || data.version !== 3) return null
+  var id = String(data.id || "")
+
+  if (data.ok === false) {
+    var code = data.error && data.error.code
+    if (code === "invalid_version") return { kind: "upgrade", text: "", jobId: "" }
+    var failure = JSON.stringify({ ok: false, error: v2ErrorText(data.error) })
+    return { kind: id === "lyrics.get" ? "lyrics" : "ack", text: failure, jobId: "" }
+  }
+
+  var result = data.result || {}
+  if (id === "state.get") return { kind: "status", text: v3StatusText(result), jobId: "" }
+  if (id === "lyrics.get") {
+    var lines = result.lines && result.lines.length !== undefined ? result.lines : []
+    return { kind: "lyrics", text: JSON.stringify({ ok: true, lyrics: lines }), jobId: "" }
+  }
+  // A command answers with the state it left behind, which is as good as a poll.
+  if (result.state && typeof result.state === "object")
+    return { kind: "status", text: v3StatusText(result.state), jobId: "" }
+  return { kind: "ack", text: JSON.stringify({ ok: true }), jobId: "" }
+}
+
 // Sample input, a command reply that failed: {"ok":false,"error":"playlist not found"}
 function ackError(raw) {
   var data = null

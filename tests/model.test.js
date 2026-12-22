@@ -3,7 +3,7 @@
 
 const source = Deno.readTextFileSync(new URL("../Model.js", import.meta.url))
 const Model = new Function(
-  source + "; return { defaultStatus, parseStatus, rateFromNodeProps, sinkRateFromPactl, parseSinkAvailability, parsePlaylists, parseResults, matchPlaylists, messageKind, ackError, asBool, parseLyrics, activeLyricIndex, latencyMs, isSupportedOutputRate, parseBands, coverArtUrlFromStreamPath, jellyfinArtUrlFromPath, tidalTrackId, urlOrigin, v2Request, v2JobRequest, fromV2, groupResults, playableCount, toggledSource, isSourceRow, transcodedFromPath, bluetoothCodecLabel, verdict, formatTime, elideError, MAX_ERROR_CHARS }"
+  source + "; return { defaultStatus, parseStatus, rateFromNodeProps, sinkRateFromPactl, parseSinkAvailability, parsePlaylists, parseResults, matchPlaylists, messageKind, ackError, asBool, parseLyrics, activeLyricIndex, latencyMs, isSupportedOutputRate, parseBands, coverArtUrlFromStreamPath, jellyfinArtUrlFromPath, tidalTrackId, urlOrigin, v2Request, v2JobRequest, fromV2, v3Request, fromV3, groupResults, playableCount, toggledSource, isSourceRow, transcodedFromPath, bluetoothCodecLabel, verdict, formatTime, elideError, MAX_ERROR_CHARS }"
 )()
 
 let failures = 0
@@ -417,6 +417,29 @@ const opened = Model.toggledSource({}, "tidal")
 check("a toggle opens", opened, { tidal: true })
 check("a toggle closes", Model.toggledSource(opened, "tidal"), { tidal: false })
 check("a toggle makes a new object", Model.toggledSource(opened, "jellyfin") !== opened, true)
+
+// ---- cliamp 3.x socket protocol, shapes measured on 3.0.2 ----
+check("v3 status asks state.get, routed by id", Model.v3Request('{"cmd":"status"}'), '{"version":3,"id":"state.get","method":"state.get"}')
+check("v3 seek sends a delta", Model.v3Request('{"cmd":"seek","value":-5}'), '{"version":3,"id":"player.seek","method":"player.seek","params":{"delta":-5}}')
+check("v3 load names the playlist", Model.v3Request('{"cmd":"load","playlist":"Road trip"}'), '{"version":3,"id":"queue.load","method":"queue.load","params":{"playlist":"Road trip"}}')
+check("v3 drops an unknown verb", Model.v3Request('{"cmd":"bogus"}'), "")
+check("a v3 refusal of a v1 line upgrades", Model.fromV3('{"version":3,"ok":false,"error":{"code":"invalid_version","message":"x"}}').kind, "upgrade")
+check("a v2 line is not v3", Model.fromV3('{"version":2,"snapshot":{}}'), null)
+const v3State = {
+  player: { state: "playing", position: 4, duration: 282.7, seekable: true },
+  track: { path: "http://h/Items/1/Download", title: "T", artist: "A", album: "B", duration: 282, stream: true },
+  queue: { index: 2, length: 9, shuffle: true, repeat: "one" },
+  settings: { volume: -3, eq: { preset: "Flat", bands: [0, 0, 0, 0, 0, 0, 0, 0, 0, 1] }, visualizer: "Bars" }
+}
+const v3Status = Model.parseStatus(Model.fromV3(JSON.stringify({ version: 3, id: "state.get", ok: true, result: v3State })).text)
+check("v3 state flattens to the v1 status", [v3Status.ok, v3Status.state, v3Status.title, v3Status.positionSec, v3Status.durationSec, v3Status.total, v3Status.index, v3Status.shuffle, v3Status.repeat, v3Status.volumeDb, v3Status.isStream, v3Status.eqFlat],
+  [true, "playing", "T", 4, 282.7, 9, 2, true, "One", -3, true, false])
+check("v3 stopped state has no track", Model.parseStatus(Model.fromV3('{"version":3,"id":"state.get","ok":true,"result":{"player":{"state":"stopped"},"track":null,"queue":{"repeat":"off"}}}').text).title, "")
+check("a v3 command reply carries its state", Model.fromV3(JSON.stringify({ version: 3, id: "player.next", ok: true, result: { state: v3State } })).kind, "status")
+check("v3 lyrics read lines", Model.parseLyrics(Model.fromV3('{"version":3,"id":"lyrics.get","ok":true,"result":{"synced":true,"lines":[{"start":1.5,"text":"hi"}]}}').text), [{ start: 1.5, text: "hi" }])
+const v3NoLyrics = Model.fromV3('{"version":3,"id":"lyrics.get","ok":false,"error":{"code":"not_found","message":"no lyrics found"}}')
+check("v3 missing lyrics still answer the lyrics slot", [v3NoLyrics.kind, Model.parseLyrics(v3NoLyrics.text)], ["lyrics", []])
+check("v3 command error surfaces", Model.ackError(Model.fromV3('{"version":3,"id":"queue.load","ok":false,"error":{"code":"not_found","message":"no playlist"}}').text), "no playlist")
 
 console.log(failures === 0 ? "all model tests passed" : failures + " failing")
 if (failures > 0) Deno.exit(1)
