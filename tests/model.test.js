@@ -65,6 +65,10 @@ check("jellyfin cover keeps only the key", Model.jellyfinArtUrlFromPath(jf, 300)
   "http://jellyfin.example:8096/Items/0f1e2d3c/Images/Primary?maxHeight=300&api_key=K1")
 check("jellyfin under a base path", Model.jellyfinArtUrlFromPath("https://h/jf/Items/a1/Download?api_key=K", 600),
   "https://h/jf/Items/a1/Images/Primary?maxHeight=600&api_key=K")
+check("jellyfin direct stream url", Model.jellyfinArtUrlFromPath("http://h:8096/Audio/a1/stream?static=true&api_key=K", 300),
+  "http://h:8096/Items/a1/Images/Primary?maxHeight=300&api_key=K")
+check("jellyfin direct stream with an extension", Model.jellyfinArtUrlFromPath("http://h:8096/Audio/a1/stream.flac?api_key=K", 300),
+  "http://h:8096/Items/a1/Images/Primary?maxHeight=300&api_key=K")
 check("jellyfin without a key yields nothing", Model.jellyfinArtUrlFromPath("http://h/Items/a1/Download?x=1", 300), "")
 check("a radio stream is not jellyfin", Model.jellyfinArtUrlFromPath("http://radio.example/stream", 300), "")
 check("a jellyfin cover shares the stream origin",
