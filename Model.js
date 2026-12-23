@@ -143,14 +143,17 @@ function parseSinkAvailability(raw) {
 
 // Sample input, the path cliamp reports for a Jellyfin track:
 // http://host:8096/Items/<itemId>/Download?ApiKey=KEY&api_key=KEY
+// or, from a playlist of direct stream URLs:
+// http://host:8096/Audio/<itemId>/stream?static=true&api_key=KEY
 // The same key authorises the item's Primary image, which for a track is its album's
 // cover. Only the key is carried over, so nothing else in the path reaches the request.
 function jellyfinArtUrlFromPath(path, size) {
   var text = String(path || "")
-  var match = /^(https?:\/\/[^\/?#]+(?:\/[^?#]*?)?)\/Items\/([0-9A-Za-z-]+)\/Download\?(.*)$/.exec(text)
+  var match = /^(https?:\/\/[^\/?#]+(?:\/[^?#]*?)?)\/(?:Items\/([0-9A-Za-z-]+)\/Download|Audio\/([0-9A-Za-z-]+)\/(?:stream(?:\.[0-9A-Za-z]+)?|universal))\?(.*)$/.exec(text)
   if (!match) return ""
   var key = ""
-  var parts = match[3].split("&")
+  var itemId = match[2] || match[3]
+  var parts = match[4].split("&")
   for (var i = 0; i < parts.length; i++) {
     var eq = parts[i].indexOf("=")
     if (eq < 0) continue
@@ -158,7 +161,7 @@ function jellyfinArtUrlFromPath(path, size) {
     if (name === "api_key" || name === "apikey") { key = parts[i].slice(eq + 1); break }
   }
   if (key.length === 0) return ""
-  return match[1] + "/Items/" + match[2] + "/Images/Primary?maxHeight=" + (size > 0 ? size : 300) + "&api_key=" + key
+  return match[1] + "/Items/" + itemId + "/Images/Primary?maxHeight=" + (size > 0 ? size : 300) + "&api_key=" + key
 }
 
 // Sample input: tidal://track/1234567. The cover needs a lookup, done by the helper.
